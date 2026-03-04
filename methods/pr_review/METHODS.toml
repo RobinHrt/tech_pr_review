@@ -1,0 +1,10 @@
+[package]
+name = "pr_review"
+address = "github.com/RobinHrt/tech_pr_review"
+version = "1.0.0"
+description = "Pull Request Reviewer: parallel security, style, and logic analyses with structured verdict"
+license = "MIT"
+main_pipe = "review_pr"
+
+[exports.tech_pr_review]
+pipes = ["review_pr", "parallel_analysis", "scan_security", "analyze_style", "analyze_logic", "synthesize_review"]
