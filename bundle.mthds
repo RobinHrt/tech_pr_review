@@ -1,0 +1,208 @@
+domain      = "tech_pr_review"
+description = "Pull Request Reviewer: runs parallel security, style, and logic analyses on a PR diff, then synthesizes findings into a structured review report with verdict and prioritized actions"
+main_pipe   = "review_pr"
+
+# --- Concepts ---
+
+[concept.ReviewFinding]
+description = "A single finding from the code review with file location, category, severity, and suggested fix"
+
+[concept.ReviewFinding.structure]
+file_path = {type = "text", description = "Path to the file containing the finding", required = true}
+line_start = {type = "integer", description = "Starting line number", required = true}
+line_end = {type = "integer", description = "Ending line number", required = true}
+category = {type = "text", description = "Category of the finding", required = true, choices = ["security", "bug", "performance", "style", "maintainability"]}
+severity = {type = "text", description = "Severity level", required = true, choices = ["critical", "high", "medium", "low", "info"]}
+title = {type = "text", description = "Short title describing the finding", required = true}
+explanation = {type = "text", description = "Detailed explanation of the issue", required = true}
+suggested_fix = {type = "text", description = "Concrete suggestion for how to fix the issue", required = true}
+confidence = {type = "text", description = "Confidence level", required = true, choices = ["high", "medium", "low"]}
+
+[concept.SecurityScan]
+description = "Security-focused analysis of a pull request diff identifying vulnerabilities and attack surface changes"
+
+[concept.SecurityScan.structure]
+critical_issues_found = {type = "boolean", description = "Whether any critical security issues were found", required = true}
+findings = {type = "list", item_type = "concept", item_concept_ref = "tech_pr_review.ReviewFinding", description = "List of security-related findings"}
+attack_surface_changes = {type = "text", description = "Description of how the attack surface changed", required = true}
+hardcoded_secrets_detected = {type = "boolean", description = "Whether hardcoded secrets were detected in the diff", required = true}
+
+[concept.StyleAnalysis]
+description = "Code style and consistency analysis of a pull request diff"
+
+[concept.StyleAnalysis.structure]
+findings = {type = "list", item_type = "concept", item_concept_ref = "tech_pr_review.ReviewFinding", description = "List of style-related findings"}
+naming_consistency = {type = "text", description = "Assessment of naming convention consistency", required = true, choices = ["consistent", "mostly_consistent", "inconsistent"]}
+positive_patterns = {type = "text", description = "Patterns the author followed well that should be acknowledged", required = true}
+
+[concept.LogicAnalysis]
+description = "Logic correctness and edge case analysis of a pull request diff"
+
+[concept.LogicAnalysis.structure]
+findings = {type = "list", item_type = "concept", item_concept_ref = "tech_pr_review.ReviewFinding", description = "List of logic-related findings"}
+missed_edge_cases = {type = "text", description = "Edge cases not handled by the code changes", required = true}
+test_coverage_gaps = {type = "text", description = "Areas where test coverage is missing or insufficient", required = true}
+
+[concept.ReviewReport]
+description = "The complete pull request review report consolidating all analysis dimensions"
+
+[concept.ReviewReport.structure]
+pr_title = {type = "text", description = "Title of the pull request being reviewed", required = true}
+executive_summary = {type = "text", description = "Brief summary of the review findings and recommendation", required = true}
+verdict = {type = "text", description = "Overall review verdict", required = true, choices = ["approve", "request_changes", "needs_discussion"]}
+critical_count = {type = "integer", description = "Number of critical severity findings", required = true}
+high_count = {type = "integer", description = "Number of high severity findings", required = true}
+medium_count = {type = "integer", description = "Number of medium severity findings", required = true}
+low_count = {type = "integer", description = "Number of low severity findings", required = true}
+findings = {type = "list", item_type = "concept", item_concept_ref = "tech_pr_review.ReviewFinding", description = "All findings sorted by severity", required = true}
+positive_observations = {type = "text", description = "Things done well in this PR that should be acknowledged", required = true}
+recommended_actions = {type = "text", description = "Prioritized list of actions the author should take", required = true}
+
+# --- Pipes ---
+
+[pipe.review_pr]
+type = "PipeSequence"
+description = "Main pipeline: runs parallel security, style, and logic analyses then synthesizes into a unified review report"
+inputs = {diff = "Text", repo_context = "Text"}
+output = "ReviewReport"
+steps = [
+    {pipe = "parallel_analysis", result = "analyses"},
+    {pipe = "synthesize_review", result = "review_report"},
+]
+
+[pipe.parallel_analysis]
+type = "PipeParallel"
+description = "Run security, style, and logic analyses in parallel on the PR diff"
+inputs = {diff = "Text", repo_context = "Text"}
+output = "ReviewReport"
+add_each_output = true
+branches = [
+    {pipe = "scan_security", result = "security_scan"},
+    {pipe = "analyze_style", result = "style_analysis"},
+    {pipe = "analyze_logic", result = "logic_analysis"},
+]
+
+[pipe.scan_security]
+type = "PipeLLM"
+description = "Security-focused analysis of the PR diff identifying vulnerabilities, auth bypasses, hardcoded secrets, and attack surface changes"
+inputs = {diff = "Text", repo_context = "Text"}
+output = "SecurityScan"
+model = "$engineering-structured"
+prompt = """
+You are a senior security engineer reviewing a pull request.
+
+Repository context:
+@repo_context
+
+Pull request diff:
+@diff
+
+Perform a thorough security review. For each finding, provide the exact file path, line range, a clear title, detailed explanation, and a concrete suggested fix.
+
+Focus on:
+- Injection vulnerabilities (SQL, command, XSS)
+- Authentication and authorization bypasses
+- Hardcoded secrets, API keys, or credentials
+- Insecure data handling (PII exposure, missing encryption)
+- Dependency vulnerabilities (new or upgraded packages)
+- Attack surface changes (new endpoints, exposed APIs)
+
+Classify each finding with severity (critical/high/medium/low/info) and your confidence level. Be precise — no false positives are better than many low-confidence flags.
+"""
+
+[pipe.analyze_style]
+type = "PipeLLM"
+description = "Code style and consistency analysis checking naming conventions, organization, and patterns"
+inputs = {diff = "Text", repo_context = "Text"}
+output = "StyleAnalysis"
+model = "$engineering-structured"
+prompt = """
+You are a senior engineer reviewing a pull request for code style and consistency.
+
+Repository context:
+@repo_context
+
+Pull request diff:
+@diff
+
+Analyze code style and consistency. For each finding, provide the exact file path, line range, a clear title, detailed explanation, and a concrete suggested fix.
+
+Focus on:
+- Naming conventions (variables, functions, classes, files)
+- Code organization and structure
+- Comment quality (missing, excessive, or misleading)
+- Consistency with existing codebase patterns
+- Dead code or unused imports
+- Import organization
+
+Also note positive patterns — things the author did well that should be acknowledged. Assess overall naming consistency as consistent, mostly_consistent, or inconsistent.
+
+Be constructive, not nitpicky. Focus on issues that affect readability and maintainability.
+"""
+
+[pipe.analyze_logic]
+type = "PipeLLM"
+description = "Logic correctness review checking for edge cases, error handling, race conditions, and test coverage gaps"
+inputs = {diff = "Text", repo_context = "Text"}
+output = "LogicAnalysis"
+model = "$engineering-structured"
+prompt = """
+You are a senior engineer reviewing a pull request for logic correctness.
+
+Repository context:
+@repo_context
+
+Pull request diff:
+@diff
+
+Review the logic for correctness. For each finding, provide the exact file path, line range, a clear title, detailed explanation, and a concrete suggested fix.
+
+Focus on:
+- Off-by-one errors
+- Null/undefined handling
+- Race conditions and concurrency issues
+- Error handling completeness (missing catch blocks, unhandled promise rejections)
+- Uncovered edge cases (empty inputs, boundary values, unicode, very large inputs)
+- Missing test coverage for new or changed code
+- Breaking changes to existing behavior
+
+Also identify:
+- Edge cases that are NOT handled by the current code
+- Test coverage gaps — what tests should exist but don't
+
+Be thorough but evidence-based. Flag real risks, not theoretical concerns.
+"""
+
+[pipe.synthesize_review]
+type = "PipeLLM"
+description = "Merge security, style, and logic analyses into a unified review report with verdict and prioritized actions"
+inputs = {security_scan = "SecurityScan", style_analysis = "StyleAnalysis", logic_analysis = "LogicAnalysis", diff = "Text"}
+output = "ReviewReport"
+model = "$engineering-structured"
+prompt = """
+You are a lead engineer synthesizing a pull request review from three specialist analyses.
+
+Original diff:
+@diff
+
+Security scan results:
+@security_scan
+
+Style analysis results:
+@style_analysis
+
+Logic analysis results:
+@logic_analysis
+
+Produce a unified review report:
+
+1. **PR title**: Infer from the diff content
+2. **Executive summary**: 2-3 sentences covering the key findings
+3. **Verdict**: approve (no critical/high issues), request_changes (critical or high issues found), or needs_discussion (complex trade-offs requiring team input)
+4. **Findings**: Consolidate all findings from all three analyses. Deduplicate overlapping findings. Sort by severity (critical first).
+5. **Severity counts**: Count findings by severity level
+6. **Positive observations**: What the author did well
+7. **Recommended actions**: Prioritized list of what to fix, ordered by impact
+
+Focus on production readiness. Do not nitpick. If in doubt between two severities, choose the lower one.
+"""
